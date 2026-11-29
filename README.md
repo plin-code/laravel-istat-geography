@@ -398,7 +398,7 @@ Remember to update the `models` section in the configuration file to point to yo
 - `province_id` (UUID, foreign key)
 - `name` (string)
 - `istat_code` (string, unique)
-- `bel_code` (string, nullable) - Cadastral/Belfiore code for CAP matching
+- `bel_code` (string, nullable) - Cadastral/Belfiore code for CAP matching. `geography:import` and `geography:update` save it only when the ISTAT value has the expected format (one letter and three digits). An empty or malformed value never overwrites a stored code.
 - `postal_code` (string, nullable) - Primary postal code (CAP)
 - `postal_codes` (string, nullable) - Range of postal codes for large municipalities (e.g., "00118-00199")
 - `latitude` (decimal 10,7, nullable): latitude of the representative point (WGS 84)
