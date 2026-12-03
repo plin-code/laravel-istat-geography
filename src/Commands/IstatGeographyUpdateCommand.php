@@ -155,6 +155,7 @@ class IstatGeographyUpdateCommand extends Command
             $modifyResult = $updateService->applyModifications($comparison);
             $modified = $modifyResult['modified'];
             $added['municipalities'] += $modifyResult['added']['municipalities'];
+            array_push($this->warnings, ...$modifyResult['warnings']);
             $this->advanceProgressBar($progressBar, $modified['regions'] + $modified['provinces'] + $modified['municipalities'] + $modifyResult['added']['municipalities']);
             $this->debugLog($prefix."Modified {$modified['regions']} regions, {$modified['provinces']} provinces, {$modified['municipalities']} municipalities");
         } catch (Exception $e) {
