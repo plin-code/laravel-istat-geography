@@ -16,6 +16,9 @@ final class GeographyUpdateService
     /** @var list<string> */
     private array $warnings = [];
 
+    /** @var array{regions: array<string, string>, provinces: array<string, string>, municipalities: array<string, string>} */
+    private array $created = ['regions' => [], 'provinces' => [], 'municipalities' => []];
+
     /** @var class-string<Region> */
     private string $regionModel;
 
@@ -43,6 +46,7 @@ final class GeographyUpdateService
     public function applyNew(ComparisonResult $comparison, ?string $connection = null): array
     {
         $this->connection = $connection ?? config('istat-geography.connection') ?? config('database.default');
+        $this->created = ['regions' => [], 'provinces' => [], 'municipalities' => []];
 
         $regionIdMap = $this->buildExistingRegionIdMap();
         $provinceIdMap = $this->buildExistingProvinceIdMap();
@@ -59,6 +63,7 @@ final class GeographyUpdateService
                 'provinces' => $addedProvinces,
                 'municipalities' => $addedMunicipalities,
             ],
+            'created' => $this->created,
         ];
     }
 
@@ -66,6 +71,7 @@ final class GeographyUpdateService
     {
         $this->connection = $connection ?? config('istat-geography.connection') ?? config('database.default');
         $this->warnings = [];
+        $this->created = ['regions' => [], 'provinces' => [], 'municipalities' => []];
 
         $modifiedRegions = $this->updateModifiedRecords(
             $comparison->regions->modified,
@@ -100,6 +106,7 @@ final class GeographyUpdateService
                 'provinces' => 0,
                 'municipalities' => $addedMunicipalities,
             ],
+            'created' => $this->created,
             'warnings' => $this->warnings,
         ];
     }
@@ -250,6 +257,7 @@ final class GeographyUpdateService
                 ]);
 
             $regionIdMap[$istatCode] = $region->id;
+            $this->created['regions'][(string) $istatCode] = $region->id;
             $count++;
         }
 
@@ -278,6 +286,7 @@ final class GeographyUpdateService
                 ]);
 
             $provinceIdMap[$istatCode] = $province->id;
+            $this->created['provinces'][(string) $istatCode] = $province->id;
             $count++;
         }
 
@@ -307,7 +316,7 @@ final class GeographyUpdateService
 
             /** @var Municipality $model */
             $model = new ($this->municipalityModel);
-            $model
+            $municipality = $model
                 ->setConnection($this->connection)
                 ->create([
                     'istat_code' => $data['istat_code'],
@@ -315,6 +324,8 @@ final class GeographyUpdateService
                     'bel_code' => $data['bel_code'] ?? null,
                     'province_id' => $provinceId,
                 ]);
+
+            $this->created['municipalities'][(string) $data['istat_code']] = $municipality->id;
 
             $count++;
         }

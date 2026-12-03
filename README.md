@@ -21,6 +21,7 @@ A Laravel package for importing and managing Italian geographical data from ISTA
 - 📮 Import Italian postal codes (CAP) with support for multi-CAP municipalities
 - 📍 Optional latitude and longitude for every municipality
 - 🔄 Incremental updates: add new records, update changes, soft-delete removed ones
+- 📣 `GeographyUpdated` event after each update, to keep your own references in sync
 - 📊 Daily CSV caching to avoid unnecessary requests
 - 🔗 Eloquent models with hierarchical relationships
 - ⚡ Artisan commands for easy data import and synchronization
@@ -191,6 +192,45 @@ php artisan geography:update --force
 ```
 
 All database operations are wrapped in a transaction. If any error occurs (and `--force` is not set), all changes are automatically rolled back.
+
+#### Reacting to changes
+
+After the changes are committed, `geography:update` dispatches `PlinCode\IstatGeography\Events\GeographyUpdated`. Use it to update records of your app that point to regions, provinces or municipalities, for example addresses of a suppressed municipality or the previous name of a renamed one.
+
+The event is not dispatched on a dry run, when the update is rolled back, or when nothing changed.
+
+```php
+use Illuminate\Support\Facades\Event;
+use PlinCode\IstatGeography\Events\GeographyUpdated;
+
+Event::listen(GeographyUpdated::class, function (GeographyUpdated $event) {
+    foreach ($event->comparison->municipalities->suppressed as $istatCode => $record) {
+        // $record['id'] is the soft deleted municipality, $record['name'] its name
+    }
+
+    foreach ($event->comparison->municipalities->modified as $istatCode => $record) {
+        // $record['id'] is the updated municipality
+        // $record['changes']['name'] = ['old' => 'Turin', 'new' => 'Torino']
+        // a moved municipality has $record['changes']['istat_code'] and keeps its id
+    }
+
+    foreach ($event->createdIds['municipalities'] as $istatCode => $id) {
+        // municipalities created by this update
+    }
+});
+```
+
+The event carries:
+
+| Property | Content |
+|----------|---------|
+| `comparison` | The `ComparisonResult` the update applied. `regions`, `provinces` and `municipalities` each have `new` (CSV data indexed by ISTAT code), `modified` (`id` and `changes` with `old` and `new` per field), `suppressed` (`id` and `name`) and `skipped` (moves that could not be applied) |
+| `added`, `modified`, `suppressed` | Counts of records actually created, updated and soft deleted, per entity |
+| `createdIds` | Ids of the created records, per entity, indexed by ISTAT code |
+
+With `--force` a failed step is skipped and the update goes on, so `comparison` can list changes that were not applied. Check the counts and `createdIds` for what really happened.
+
+The shape of the event and of `ComparisonResult` is part of the public API and follows semantic versioning.
 
 #### Upgrading from an older version
 
