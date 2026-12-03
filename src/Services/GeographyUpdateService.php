@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PlinCode\IstatGeography\Services;
 
+use Illuminate\Support\Facades\Log;
 use PlinCode\IstatGeography\Models\Geography\Municipality;
 use PlinCode\IstatGeography\Models\Geography\Province;
 use PlinCode\IstatGeography\Models\Geography\Region;
@@ -11,6 +12,9 @@ use PlinCode\IstatGeography\Models\Geography\Region;
 final class GeographyUpdateService
 {
     private ?string $connection = null;
+
+    /** @var list<string> */
+    private array $warnings = [];
 
     /** @var class-string<Region> */
     private string $regionModel;
@@ -47,7 +51,7 @@ final class GeographyUpdateService
 
         $addedProvinces = $this->createNewProvinces($comparison->provinces->new, $regionIdMap, $provinceIdMap);
 
-        $addedMunicipalities = $this->createNewMunicipalities($comparison->municipalities->new, $provinceIdMap);
+        $addedMunicipalities = $this->createNewMunicipalities($comparison->municipalities->new, $provinceIdMap, waitingForMovedCode: false);
 
         return [
             'added' => [
@@ -61,6 +65,7 @@ final class GeographyUpdateService
     public function applyModifications(ComparisonResult $comparison, ?string $connection = null): array
     {
         $this->connection = $connection ?? config('istat-geography.connection') ?? config('database.default');
+        $this->warnings = [];
 
         $modifiedRegions = $this->updateModifiedRecords(
             $comparison->regions->modified,
@@ -77,12 +82,25 @@ final class GeographyUpdateService
             $this->municipalityModel
         );
 
+        // New municipalities reusing a code that a moved municipality has just left
+        $addedMunicipalities = $this->createNewMunicipalities(
+            $comparison->municipalities->new,
+            $this->buildExistingProvinceIdMap(),
+            waitingForMovedCode: true
+        );
+
         return [
             'modified' => [
                 'regions' => $modifiedRegions,
                 'provinces' => $modifiedProvinces,
                 'municipalities' => $modifiedMunicipalities,
             ],
+            'added' => [
+                'regions' => 0,
+                'provinces' => 0,
+                'municipalities' => $addedMunicipalities,
+            ],
+            'warnings' => $this->warnings,
         ];
     }
 
@@ -117,6 +135,7 @@ final class GeographyUpdateService
     private function updateModifiedRecords(array $modifiedRecords, string $modelClass): int
     {
         $count = 0;
+        $provinceIdMap = null;
 
         foreach ($modifiedRecords as $data) {
             $id = $data['id'];
@@ -125,6 +144,25 @@ final class GeographyUpdateService
             $updateData = [];
             foreach ($changes as $field => $change) {
                 $updateData[$field] = $change['new'];
+            }
+
+            // The target province was created by this update, after the comparison
+            if (isset($data['province_istat_code'])) {
+                $provinceIdMap ??= $this->buildExistingProvinceIdMap();
+                $updateData['province_id'] = $provinceIdMap[$data['province_istat_code']] ?? null;
+                if ($updateData['province_id'] === null) {
+                    // Never apply a move partially: the record would keep a province it no longer belongs to
+                    $this->warn("Record {$this->labelOf($modelClass, $id)} not updated: province {$data['province_istat_code']} does not exist");
+
+                    continue;
+                }
+            }
+
+            // A skipped move earlier in this run can still hold the new code
+            if (isset($updateData['istat_code']) && $this->isIstatCodeTaken($modelClass, (string) $updateData['istat_code'], $id)) {
+                $this->warn("Record {$this->labelOf($modelClass, $id)} not updated: ISTAT code {$updateData['istat_code']} is still used by another record");
+
+                continue;
             }
 
             if (empty($updateData)) {
@@ -246,11 +284,22 @@ final class GeographyUpdateService
         return $count;
     }
 
-    private function createNewMunicipalities(array $newMunicipalities, array $provinceIdMap): int
+    private function createNewMunicipalities(array $newMunicipalities, array $provinceIdMap, bool $waitingForMovedCode): int
     {
         $count = 0;
 
         foreach ($newMunicipalities as $data) {
+            if (($data['waits_for_moved_code'] ?? false) !== $waitingForMovedCode) {
+                continue;
+            }
+
+            // The moved municipality did not leave the code, e.g. because its move was skipped
+            if ($waitingForMovedCode && $this->isIstatCodeTaken($this->municipalityModel, (string) $data['istat_code'])) {
+                $this->warn("New municipality {$data['name']} not added: ISTAT code {$data['istat_code']} is still used by another record");
+
+                continue;
+            }
+
             $provinceId = $data['province_id'] ?? null;
             if ($provinceId === null && isset($data['province_istat_code'])) {
                 $provinceId = $provinceIdMap[$data['province_istat_code']] ?? null;
@@ -271,5 +320,41 @@ final class GeographyUpdateService
         }
 
         return $count;
+    }
+
+    /**
+     * Soft deleted rows count too: the unique index on istat_code covers them.
+     *
+     * @param  class-string<Region|Province|Municipality>  $modelClass
+     */
+    private function isIstatCodeTaken(string $modelClass, string $istatCode, ?string $exceptId = null): bool
+    {
+        /** @var Region|Province|Municipality $model */
+        $model = new $modelClass;
+
+        return $model
+            ->setConnection($this->connection)
+            ->withTrashed()
+            ->where('istat_code', $istatCode)
+            ->when($exceptId !== null, fn ($query) => $query->whereKeyNot($exceptId))
+            ->exists();
+    }
+
+    /**
+     * @param  class-string<Region|Province|Municipality>  $modelClass
+     */
+    private function labelOf(string $modelClass, string $id): string
+    {
+        /** @var Region|Province|Municipality $model */
+        $model = new $modelClass;
+        $record = $model->setConnection($this->connection)->withTrashed()->find($id);
+
+        return $record === null ? $id : "{$record->getAttribute('name')} ({$record->getAttribute('istat_code')})";
+    }
+
+    private function warn(string $message): void
+    {
+        $this->warnings[] = $message;
+        Log::warning("[geography:update] {$message}");
     }
 }

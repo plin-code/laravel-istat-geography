@@ -836,3 +836,95 @@ test('update service fills a null bel_code on existing municipalities', function
     expect($result['modified']['municipalities'])->toBe(1)
         ->and($municipality->fresh()->bel_code)->toBe('L219');
 });
+
+test('does not apply a move whose new province does not exist', function () {
+    $region = Region::create(['name' => 'Sardegna', 'istat_code' => '20']);
+    $olbiaTempio = Province::create(['name' => 'Olbia-Tempio', 'code' => 'OT', 'istat_code' => '104', 'region_id' => $region->id]);
+    $olbia = Municipality::create(['name' => 'Olbia', 'istat_code' => '104017', 'province_id' => $olbiaTempio->id]);
+
+    $empty = new EntityComparisonResult([], [], []);
+    $comparison = new ComparisonResult($empty, $empty, new EntityComparisonResult(
+        new: [],
+        modified: ['090047' => [
+            'id' => $olbia->id,
+            'changes' => [
+                'istat_code' => ['old' => '104017', 'new' => '090047'],
+                'province_id' => ['old' => $olbiaTempio->id, 'new' => null],
+            ],
+            'province_istat_code' => '090',
+        ]],
+        suppressed: [],
+    ));
+
+    $result = app(GeographyUpdateService::class)->applyModifications($comparison);
+
+    expect($result['modified']['municipalities'])->toBe(0)
+        ->and($olbia->fresh()->istat_code)->toBe('104017');
+});
+
+test('reports a move skipped because its new province does not exist', function () {
+    $region = Region::create(['name' => 'Sardegna', 'istat_code' => '20']);
+    $olbiaTempio = Province::create(['name' => 'Olbia-Tempio', 'code' => 'OT', 'istat_code' => '104', 'region_id' => $region->id]);
+    $olbia = Municipality::create(['name' => 'Olbia', 'istat_code' => '104017', 'province_id' => $olbiaTempio->id]);
+
+    $comparison = new ComparisonResult(createEmptyEntityResult(), createEmptyEntityResult(), new EntityComparisonResult(
+        new: [],
+        modified: ['090047' => [
+            'id' => $olbia->id,
+            'changes' => [
+                'istat_code' => ['old' => '104017', 'new' => '090047'],
+                'province_id' => ['old' => $olbiaTempio->id, 'new' => null],
+            ],
+            'province_istat_code' => '090',
+        ]],
+        suppressed: [],
+    ));
+
+    $result = app(GeographyUpdateService::class)->applyModifications($comparison);
+
+    expect($result['warnings'])->toHaveCount(1)
+        ->and($result['warnings'][0])->toContain('Olbia')
+        ->and($result['warnings'][0])->toContain('090');
+});
+
+test('skips a chained move and a new municipality when a skipped move still holds their code', function () {
+    $region = Region::create(['name' => 'Sardegna', 'istat_code' => '20']);
+    $oldProvince = Province::create(['name' => 'Olbia-Tempio', 'code' => 'OT', 'istat_code' => '104', 'region_id' => $region->id]);
+    $a = Municipality::create(['name' => 'Alfa', 'istat_code' => '104001', 'province_id' => $oldProvince->id]);
+    $b = Municipality::create(['name' => 'Beta', 'istat_code' => '104002', 'province_id' => $oldProvince->id]);
+
+    // Alfa moves into a province that was never created, so it keeps 104001;
+    // Beta and the new municipality both expect that code to be free
+    $comparison = new ComparisonResult(createEmptyEntityResult(), createEmptyEntityResult(), new EntityComparisonResult(
+        new: ['104002' => [
+            'istat_code' => '104002',
+            'name' => 'Gamma',
+            'province_id' => $oldProvince->id,
+            'waits_for_moved_code' => true,
+        ]],
+        modified: [
+            '090001' => [
+                'id' => $a->id,
+                'changes' => [
+                    'istat_code' => ['old' => '104001', 'new' => '090001'],
+                    'province_id' => ['old' => $oldProvince->id, 'new' => null],
+                ],
+                'province_istat_code' => '090',
+            ],
+            '104001' => [
+                'id' => $b->id,
+                'changes' => ['istat_code' => ['old' => '104002', 'new' => '104001']],
+            ],
+        ],
+        suppressed: [],
+    ));
+
+    $result = app(GeographyUpdateService::class)->applyModifications($comparison);
+
+    expect($result['modified']['municipalities'])->toBe(0)
+        ->and($result['added']['municipalities'])->toBe(0)
+        ->and($a->fresh()->istat_code)->toBe('104001')
+        ->and($b->fresh()->istat_code)->toBe('104002')
+        ->and(Municipality::where('name', 'Gamma')->exists())->toBeFalse()
+        ->and($result['warnings'])->toHaveCount(3);
+});
