@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace PlinCode\IstatGeography\Services;
 
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use League\Csv\Bom;
 use League\Csv\Exception;
@@ -72,7 +73,7 @@ final class GeographyImportService
                 $this->processMunicipality(
                     name: $values[5],
                     istatCode: $values[4],
-                    belCode: $values[19],
+                    belCode: $values[19] ?? '',
                     provinceId: $provinces[$provinceKey]
                 );
 
@@ -158,17 +159,28 @@ final class GeographyImportService
 
     private function processMunicipality(string $name, string $istatCode, string $belCode, string $provinceId): void
     {
+        $attributes = [
+            'name' => $name,
+            'province_id' => $provinceId,
+        ];
+
+        // Same rule as GeographyCompareService: a missing or malformed Belfiore (cadastral) code is left out
+        // so it never overwrites a stored value
+        $belCode = trim($belCode);
+        if (preg_match('/^[A-Z]\d{3}$/', $belCode) === 1) {
+            $attributes['bel_code'] = $belCode;
+        } elseif ($belCode !== '') {
+            // A malformed value may mean ISTAT moved the columns, so leave a trace
+            Log::warning("geography:import: unexpected Belfiore code '{$belCode}' for municipality {$istatCode}, skipped");
+        }
+
         /** @var Municipality $model */
         $model = new ($this->municipalityModel);
         $model
             ->setConnection($this->connection ?? config('istat-geography.connection') ?? config('database.default'))
             ->updateOrCreate(
                 ['istat_code' => $istatCode],
-                [
-                    'name' => $name,
-                    'bel_code' => $belCode,
-                    'province_id' => $provinceId,
-                ]
+                $attributes
             );
     }
 }
