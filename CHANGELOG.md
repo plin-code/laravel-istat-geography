@@ -2,6 +2,17 @@
 
 All notable changes to `laravel-istat-geography` will be documented in this file.
 
+## v1.7.0 - GeographyUpdated event - 2026-12-03
+
+### Features
+
+- `geography:update` dispatches `PlinCode\IstatGeography\Events\GeographyUpdated` after its changes are committed, so an app can react to them: flag addresses of a suppressed municipality, keep the previous name of a renamed one, link a moved one. The event carries the `ComparisonResult`, the counts of records actually created, updated and soft deleted, and the ids of the created records by ISTAT code. It is not dispatched on `--dry-run`, on rollback, or when nothing changed. See "Reacting to changes" in the README. (#26, #33)
+
+### Upgrading
+
+- `GeographyUpdateService::applyNew()` and `applyModifications()` also return the ids of the created records under `created`. Code that only reads the existing keys is not affected.
+- The shape of the event and of `ComparisonResult` is now documented as public API.
+
 ## v1.6.0 - Keep moved municipalities on update - 2026-12-03
 
 ### Fixes
@@ -95,6 +106,7 @@ php artisan geography:import --coordinates-only
 
 
 
+
 ```
 #### Data source
 
@@ -131,9 +143,11 @@ Set the connection via the new config key or env variable:
 
 
 
+
 ```
 ```dotenv
 ISTAT_DB_CONNECTION=geography
+
 
 
 
@@ -178,6 +192,7 @@ php artisan geography:import --cap --cap-file=cap-dataset.json
 
 # Update only CAP on existing data
 php artisan geography:import --cap-only --cap-file=cap-dataset.json
+
 
 
 
@@ -273,6 +288,7 @@ composer require plin-code/laravel-istat-geography
 
 
 
+
 ```
 #### 🔧 Configuration
 
@@ -292,6 +308,7 @@ php artisan vendor:publish --tag="istat-geography-config"
 
 
 
+
 ```
 #### 📦 Usage
 
@@ -299,6 +316,7 @@ Import geographical data:
 
 ```bash
 php artisan istat:geography:import
+
 
 
 
