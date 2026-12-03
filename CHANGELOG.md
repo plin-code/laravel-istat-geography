@@ -2,6 +2,21 @@
 
 All notable changes to `laravel-istat-geography` will be documented in this file.
 
+## v1.6.0 - Keep moved municipalities on update - 2026-12-03
+
+### Fixes
+
+- `geography:update` keeps the record of a municipality whose ISTAT code changes, for example when it moves to another province (Olbia: `104017` → `090047`). Before, the stored municipality was soft deleted and a new one created, so its id changed and every reference to it broke. Municipalities are now matched by `bel_code`, then by ISTAT code, then by name (or name and region for homonyms) for records stored without a `bel_code`. A moved municipality is reported as modified and keeps its id. (#24, #28)
+- Moves are applied in an order that never hits the unique index on `istat_code`: chained moves and a new municipality reusing a freed code work in a single run. A move that cannot be applied (codes swapped between two municipalities, a target code held by a soft deleted row, a target province that does not exist) is skipped and shown as a warning instead of failing the whole update.
+- `geography:import` and `geography:update` no longer overwrite a stored `bel_code` with an empty or malformed CSV value.
+
+### Upgrading
+
+- A municipality whose new ISTAT code is held by a soft deleted row keeps its current code and needs manual action. The update shows a warning for it.
+- `ComparisonResult` exposes a new `skipped` list on each entity, and `GeographyUpdateService::applyModifications()` now also returns `added` and `warnings`. Code that only reads the existing keys is not affected.
+
+Thanks to @rinodrummer for the fix.
+
 ## v1.5.1 - bel_code on geography:update - 2026-11-26
 
 ### Fixes
@@ -79,6 +94,7 @@ php artisan geography:import --coordinates-only
 
 
 
+
 ```
 #### Data source
 
@@ -114,9 +130,11 @@ Set the connection via the new config key or env variable:
 
 
 
+
 ```
 ```dotenv
 ISTAT_DB_CONNECTION=geography
+
 
 
 
@@ -160,6 +178,7 @@ php artisan geography:import --cap --cap-file=cap-dataset.json
 
 # Update only CAP on existing data
 php artisan geography:import --cap-only --cap-file=cap-dataset.json
+
 
 
 
@@ -253,6 +272,7 @@ composer require plin-code/laravel-istat-geography
 
 
 
+
 ```
 #### 🔧 Configuration
 
@@ -271,6 +291,7 @@ php artisan vendor:publish --tag="istat-geography-config"
 
 
 
+
 ```
 #### 📦 Usage
 
@@ -278,6 +299,7 @@ Import geographical data:
 
 ```bash
 php artisan istat:geography:import
+
 
 
 
