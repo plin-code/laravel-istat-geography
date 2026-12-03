@@ -8,6 +8,7 @@ use Exception;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use PlinCode\IstatGeography\Events\GeographyUpdated;
 use PlinCode\IstatGeography\Services\ComparisonResult;
 use PlinCode\IstatGeography\Services\GeographyCompareService;
 use PlinCode\IstatGeography\Services\GeographyUpdateService;
@@ -71,6 +72,11 @@ class IstatGeographyUpdateCommand extends Command
                 $added = $result['added'];
                 $modified = $result['modified'];
                 $suppressed = $result['suppressed'];
+
+                // Outside the transaction: listeners only see committed data
+                if (array_sum($added) + array_sum($modified) + array_sum($suppressed) > 0) {
+                    event(new GeographyUpdated($comparison, $added, $modified, $suppressed, $result['created']));
+                }
             } else {
                 $added = [
                     'regions' => $comparison->regions->countNew(),
@@ -120,6 +126,7 @@ class IstatGeographyUpdateCommand extends Command
         $added = ['regions' => 0, 'provinces' => 0, 'municipalities' => 0];
         $modified = ['regions' => 0, 'provinces' => 0, 'municipalities' => 0];
         $suppressed = ['regions' => 0, 'provinces' => 0, 'municipalities' => 0];
+        $created = ['regions' => [], 'provinces' => [], 'municipalities' => []];
 
         $totalOperations = $comparison->regions->countNew() + $comparison->provinces->countNew() + $comparison->municipalities->countNew()
             + $comparison->regions->countModified() + $comparison->provinces->countModified() + $comparison->municipalities->countModified()
@@ -141,6 +148,7 @@ class IstatGeographyUpdateCommand extends Command
             $this->debugLog($prefix.'Starting to add new records...');
             $addResult = $updateService->applyNew($comparison);
             $added = $addResult['added'];
+            $created = $addResult['created'];
             $this->advanceProgressBar($progressBar, $added['regions'] + $added['provinces'] + $added['municipalities']);
             $this->debugLog($prefix."Added {$added['regions']} regions, {$added['provinces']} provinces, {$added['municipalities']} municipalities");
         } catch (Exception $e) {
@@ -155,6 +163,7 @@ class IstatGeographyUpdateCommand extends Command
             $modifyResult = $updateService->applyModifications($comparison);
             $modified = $modifyResult['modified'];
             $added['municipalities'] += $modifyResult['added']['municipalities'];
+            $created['municipalities'] += $modifyResult['created']['municipalities'];
             array_push($this->warnings, ...$modifyResult['warnings']);
             $this->advanceProgressBar($progressBar, $modified['regions'] + $modified['provinces'] + $modified['municipalities'] + $modifyResult['added']['municipalities']);
             $this->debugLog($prefix."Modified {$modified['regions']} regions, {$modified['provinces']} provinces, {$modified['municipalities']} municipalities");
@@ -185,6 +194,7 @@ class IstatGeographyUpdateCommand extends Command
             'added' => $added,
             'modified' => $modified,
             'suppressed' => $suppressed,
+            'created' => $created,
         ];
     }
 

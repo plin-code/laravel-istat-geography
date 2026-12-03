@@ -1,7 +1,10 @@
 <?php
 
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
+use PlinCode\IstatGeography\Events\GeographyUpdated;
 use PlinCode\IstatGeography\Models\Geography\Municipality;
 use PlinCode\IstatGeography\Models\Geography\Province;
 use PlinCode\IstatGeography\Models\Geography\Region;
@@ -951,4 +954,119 @@ test('update command applies chained moves in a single run', function () {
 
     expect($first->fresh()->istat_code)->toBe('001004')
         ->and($second->fresh()->istat_code)->toBe('001002');
+});
+
+function mockTorinoIstatResponse(): void
+{
+    Http::fake([
+        '*' => Http::response(
+            createUpdateTestCsvHeader().
+            createUpdateTestCsvRow('01', '001', '001272', 'Torino', 'Piemonte', 'Torino', 'TO', 'L219'),
+            200
+        ),
+    ]);
+}
+
+test('update command dispatches GeographyUpdated after the changes are committed', function () {
+    mockTorinoIstatResponse();
+    $outerLevel = DB::transactionLevel();
+    $levelInListener = null;
+    $received = null;
+    Event::listen(GeographyUpdated::class, function (GeographyUpdated $event) use (&$levelInListener, &$received) {
+        $levelInListener = DB::transactionLevel();
+        $received = $event;
+    });
+
+    $this->artisan('geography:update')->assertSuccessful();
+
+    $region = Region::where('istat_code', '01')->sole();
+    $province = Province::where('istat_code', '001')->sole();
+    $torino = Municipality::where('istat_code', '001272')->sole();
+
+    expect($received)->toBeInstanceOf(GeographyUpdated::class)
+        ->and($levelInListener)->toBe($outerLevel)
+        ->and($received->comparison->municipalities->new)->toHaveKey('001272')
+        ->and($received->added)->toBe(['regions' => 1, 'provinces' => 1, 'municipalities' => 1])
+        ->and($received->modified)->toBe(['regions' => 0, 'provinces' => 0, 'municipalities' => 0])
+        ->and($received->suppressed)->toBe(['regions' => 0, 'provinces' => 0, 'municipalities' => 0])
+        ->and($received->createdIds)->toBe([
+            'regions' => ['01' => $region->id],
+            'provinces' => ['001' => $province->id],
+            'municipalities' => ['001272' => $torino->id],
+        ]);
+});
+
+test('update command carries modified and suppressed records in GeographyUpdated', function () {
+    $region = Region::create(['name' => 'Piemonte', 'istat_code' => '01']);
+    $province = Province::create(['name' => 'Torino', 'code' => 'TO', 'istat_code' => '001', 'region_id' => $region->id]);
+    $torino = Municipality::create(['name' => 'Turin', 'istat_code' => '001272', 'bel_code' => 'L219', 'province_id' => $province->id]);
+    $old = Municipality::create(['name' => 'Vecchio Comune', 'istat_code' => '001999', 'province_id' => $province->id]);
+    mockTorinoIstatResponse();
+    Event::fake([GeographyUpdated::class]);
+
+    $this->artisan('geography:update')->assertSuccessful();
+
+    Event::assertDispatchedTimes(GeographyUpdated::class, 1);
+    Event::assertDispatched(GeographyUpdated::class, fn (GeographyUpdated $event) => $event->comparison->municipalities->modified['001272']['id'] === $torino->id
+        && $event->comparison->municipalities->modified['001272']['changes']['name'] === ['old' => 'Turin', 'new' => 'Torino']
+        && $event->comparison->municipalities->suppressed['001999']['id'] === $old->id
+        && $event->modified['municipalities'] === 1
+        && $event->suppressed['municipalities'] === 1
+        && $event->createdIds['municipalities'] === []);
+});
+
+test('update command does not dispatch GeographyUpdated on dry run', function () {
+    mockTorinoIstatResponse();
+    Event::fake([GeographyUpdated::class]);
+
+    $this->artisan('geography:update', ['--dry-run' => true])->assertSuccessful();
+
+    Event::assertNotDispatched(GeographyUpdated::class);
+});
+
+test('update command does not dispatch GeographyUpdated when nothing changed', function () {
+    mockEmptyIstatResponse();
+    Event::fake([GeographyUpdated::class]);
+
+    $this->artisan('geography:update')->assertSuccessful();
+
+    Event::assertNotDispatched(GeographyUpdated::class);
+});
+
+test('update command does not dispatch GeographyUpdated when the update is rolled back', function () {
+    mockTorinoIstatResponse();
+    // A soft deleted row holds the code, so creating the municipality fails
+    $region = Region::create(['name' => 'Piemonte', 'istat_code' => '01']);
+    $province = Province::create(['name' => 'Torino', 'code' => 'TO', 'istat_code' => '001', 'region_id' => $region->id]);
+    Municipality::create(['name' => 'Torino', 'istat_code' => '001272', 'province_id' => $province->id])->delete();
+    Event::fake([GeographyUpdated::class]);
+
+    $this->artisan('geography:update')->assertFailed();
+
+    Event::assertNotDispatched(GeographyUpdated::class);
+});
+
+test('update command dispatches GeographyUpdated with the applied counts when --force skips a failed step', function () {
+    Http::fake([
+        '*' => Http::response(
+            createUpdateTestCsvHeader().
+            createUpdateTestCsvRow('01', '001', '001272', 'Torino', 'Piemonte', 'Torino', 'TO', 'L219').
+            createUpdateTestCsvRow('01', '001', '001156', 'Moncalieri', 'Piemonte', 'Torino', 'TO', 'F335'),
+            200
+        ),
+    ]);
+    $region = Region::create(['name' => 'Piemonte', 'istat_code' => '01']);
+    $province = Province::create(['name' => 'Torino', 'code' => 'TO', 'istat_code' => '001', 'region_id' => $region->id]);
+    Municipality::create(['name' => 'Torino', 'istat_code' => '001272', 'province_id' => $province->id])->delete();
+    // The rename is still applied, so the event is dispatched
+    Municipality::create(['name' => 'Moncalier', 'istat_code' => '001156', 'bel_code' => 'F335', 'province_id' => $province->id]);
+    Event::fake([GeographyUpdated::class]);
+
+    $this->artisan('geography:update', ['--force' => true])->assertSuccessful();
+
+    // The comparison still lists the municipality, the counts show it was not added
+    Event::assertDispatched(GeographyUpdated::class, fn (GeographyUpdated $event) => isset($event->comparison->municipalities->new['001272'])
+        && $event->added['municipalities'] === 0
+        && $event->modified['municipalities'] === 1
+        && ! isset($event->createdIds['municipalities']['001272']));
 });

@@ -78,6 +78,13 @@ php artisan geography:update
   deletes records ISTAT removed, in one transaction. `--dry-run` only reports,
   `--force` continues on non critical errors. It never overwrites CAP or
   coordinates.
+- After committing, `geography:update` dispatches
+  `PlinCode\IstatGeography\Events\GeographyUpdated` (not on dry run, rollback
+  or when nothing changed). Listen to it to sync app records that reference
+  the geography: `$event->comparison` has `new`, `modified` (`id`, `changes`)
+  and `suppressed` (`id`) per entity, `$event->added`, `modified` and
+  `suppressed` hold the applied counts, `$event->createdIds` the ids of new
+  records by ISTAT code. With `--force` trust the counts over `comparison`.
 - `geography:download-cap` and `geography:download-coordinates` save the
   datasets locally, both accept `--url=` and `--output=`.
 
